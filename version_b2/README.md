@@ -22,14 +22,18 @@ lock through service until a full-charge report, recharger removal or worker
 heartbeat expiry. Fresh telemetry updates the meeting point each tick. Workers
 only publish state and execute movement or charging.
 
-`RechargerController.decide(tick, positions, broadcasts)` accepts externally
-supplied tick snapshots. `run_b2` supplies an in-process simulation with
-reliable delivery and fixed membership. Its one-step movement reservations
-cover primitive and worker swept cells. A blocked robot may wait. The JSON
-reports moving, waiting and charging ticks separately, plus energy transferred
-and recharger travel. A completed run records elapsed simulation ticks and
-does not certify a repeatable schedule or eventual service.
+Each recharger locks its first target and builds a tentative sequence from its predicted finish time and cell. The default bundle depth is two. Use --bundle-depth 1 for single-target dispatch. It reserves two swept
+primitive steps in priority order and replans each tick. Unassigned workers
+can reach bidders directly or via bounded worker relays.
 
-This implementation uses the single-target planning option. Multi-target
-bundles, two-step reservations, runtime G2 regrouping and ROS transport are
-outside this implementation.
+Runtime G2 regrouping runs after a detected failure or rejoin. At service
+arrival, a depleted worker and an idle recharger also trigger a check,
+with one heartbeat timeout between imbalance checks. Endpoints adopt a new
+assignment once both have been idle or reached a service boundary. An active
+service lock protects its worker through charging.
+
+Both online simulators accept repeatable events, for example
+--event fail:recharger:1@5 --event join:recharger:1@12. Event times start
+at zero. A join resumes a configured robot at its stopped cell. The default
+timeout is three silent ticks. Trace output includes the next two reserved
+sweeps. The transport and motion model run in synchronous simulation ticks.

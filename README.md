@@ -135,3 +135,25 @@ Solver outcomes distinguish SAT, proven UNSAT at the stated model/horizon, UNKNO
 The comparison table reports measured wall time for each whole pipeline. Decentralized wall time includes grouping, optional refinement and setup simulation; it must not be described as SMT-only speedup. The separate final-plan critical-path estimate excludes rejected refinement trials and is not total measured runtime.
 
 The expanded benchmark includes `collisions_off` runs paired with every main baseline scenario for both approaches. These disable the SMT collision constraints while keeping post-solve trajectory verification enabled. CSV records the constraint setting and same-group/cross-group overlap counts; detailed JSON stores up to 20 examples (time, robot identities, group relationship). Setup routing and neighbor external reservations retain their own checks. Results describe modeled waypoint/supplied-swath occupancy; legacy files cannot establish unknown continuous worker paths.
+
+## Version C2
+
+C2 runs a coalition-free auction each tick. Each recharger scores workers it
+hears directly or through bounded worker relays. Contending rechargers compare
+bids on the same request, break ties by recharger ID, and retry other requests
+within the round budget. Rechargers hold the service locks. The remaining
+bundle entries are tentative and can change on every tick. Radio neighbors
+exchange tentative entries when the exchange reduces combined predicted cost.
+
+From the directory containing the mrp package, run:
+
+    python -m mrp.version_c2 --input mrp/examples --steps 100 --bundle-depth 3 --trace
+    python -m mrp.version_c2 --steps 60 --event fail:recharger:1@8 --event join:recharger:1@30
+
+The trace records received worker broadcasts, locks, estimated arrivals,
+tentative bids, charging, and two-step swept-cell reservations. The final
+claims describe the last dispatch tick. A heartbeat timeout expires a silent
+holder's claim. A delayed holder can hand off to an idle bidder that can
+arrive sooner. The default handoff threshold is one heartbeat timeout.
+The synchronous simulator uses reliable in-range delivery and supports
+outages and returns of configured workers and rechargers.

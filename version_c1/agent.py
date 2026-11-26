@@ -1,39 +1,41 @@
 """C1 recharger agents. Each instance owns only its local state."""
 from collections import Counter
-from dataclasses import dataclass
-from ..version_b1.geometry import distances, neighbors
-from ..version_b2.controller import make_bid
-from ..version_b2.simulation import next_move
+from ..version_b1.geometry import distances
 
 
-@dataclass(frozen=True)
-class LocalGrid:
-    xmax: int
-    ymax: int
-    prims: tuple
-    visible_free: frozenset
-
-    def free(self, cell):
-        return cell in self.visible_free
+from ..online_navigation import LocalNavigation, LocalGrid, bid_priority
 
 
-class Recharger:
+class Recharger(LocalNavigation):
     def __init__(self, rid, params):
         self.id = rid
         self.params = params
         self.members = set()
         self.lock = None
+        self.listen_since = {}
+        self.claims = {}
+        self.last_seen = {}
+        self.obstacles = set()
         self.visits = Counter()
 
-    def offers(self, grid, pos, inbox):
+    def offers(self, grid, pos, inbox, tick):
         travel = distances(grid, [pos])
         offers = {}
-        self.members.intersection_update(inbox)
-        if self.lock and (self.lock.worker not in inbox or
-                          inbox[self.lock.worker][1].charge == inbox[self.lock.worker][1].capacity):
+        for wid in inbox:
+            if self.last_seen.get(wid) != tick - 1:
+                self.listen_since[wid] = tick
+        self.last_seen.update(dict.fromkeys(inbox, tick))
+        timeout = self.params.hb_period * self.params.k_missed
+        self.members = {w for w in self.members if tick - self.last_seen[w] < timeout}
+        if self.lock and (self.lock.worker not in self.members or (self.lock.worker in inbox and
+                          inbox[self.lock.worker][1].charge == inbox[self.lock.worker][1].capacity)):
             self.lock = None
         for wid, (spec, state) in inbox.items():
-            bid = make_bid(grid, self.params, self.id, spec, state, travel)
+            # A newly connected bidder waits out any unseen incumbent lease.
+            since = self.listen_since[wid]
+            if since and tick - since < timeout - 1 and wid not in self.members:
+                continue
+            bid = self.service_bid(grid, pos, spec, state, travel)
             if bid:
                 # Preserve a service lock. Preserve other membership unless a
                 # service completes and the owner opens that coalition to bids.
@@ -41,7 +43,7 @@ class Recharger:
         return offers
 
     def select(self, offers, replies, inbox):
-        self.members.clear()
+        self.members.difference_update(offers)
         candidates = []
         for wid, bid in offers.items():
             if min(replies[wid])[2] == self.id:
@@ -51,22 +53,32 @@ class Recharger:
         if self.lock and self.lock.worker not in self.members:
             self.lock = None
         if not self.lock and candidates:
-            self.lock = min(candidates)
-        return offers[self.lock.worker] if self.lock else None
+            self.lock = min(candidates, key=bid_priority)
+        return offers.get(self.lock.worker) if self.lock else None
 
-    def move(self, grid, pos, bid, charging, occupied, desired):
-        self.visits[pos] += 1
-        if charging:
-            return pos, {pos}
-        if bid:
-            dest, sweep = next_move(grid, pos, bid.meeting_cell, occupied)
-            if dest != pos or pos not in desired:
-                return dest, sweep
-        elif self.members and pos not in desired:
-            return pos, {pos}
-        options = [(self.visits[c], c, sweep) for c, sweep in neighbors(grid, pos)
-                   if not sweep & occupied and c not in desired]
-        if options:
-            _, dest, sweep = min(options, key=lambda item: item[:2])
-            return dest, sweep
-        return pos, {pos}
+    @property
+    def hold_position(self):
+        return bool(self.members)
+
+
+def rebalance(left, right, left_bids, right_bids):
+    """Accept the best strictly improving bilateral transfer or exchange."""
+    offers = [left_bids, right_bids]
+    members = [left.members, right.members]
+    movable = []
+    for agent in (left, right):
+        locked = {agent.lock.worker} if agent.lock else set()
+        movable.append(sorted((agent.members & left_bids.keys() & right_bids.keys()) - locked))
+    best_gain, best = left.params.eps, None
+    for a in [None] + movable[0]:
+        for b in [None] + movable[1]:
+            gain = sum(offers[i][w].score - offers[1-i][w].score
+                       for i, w in enumerate((a, b)) if w is not None)
+            if gain > best_gain:
+                best_gain, best = gain, (a, b)
+    if best:
+        for i, wid in enumerate(best):
+            if wid is not None:
+                members[i].remove(wid)
+                members[1-i].add(wid)
+    return best
