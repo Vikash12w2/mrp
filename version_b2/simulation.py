@@ -187,7 +187,7 @@ def simulate_online(inst, anchors, steps, controller, trace=False, events=(), re
             history.append(dict(tick=tick, broadcasts=[asdict(s) for s in live.values()],
                                 targets={r: asdict(b) for r, b in targets.items()},
                                 tentative={r: [asdict(b) for b in seq] for r, seq in tentative.items()},
-                                charging=charging, reservations=reservations, end_positions=dict(positions)))
+                                charging=charging, reservations=reservations, end_positions=dict(positions), worker_phases=dict(phase)))
     groups = {r: sorted(w for w, owner in controller.owner.items() if owner == r) for r in anchors}
     report.update(groups=groups, unassigned=sorted(set(phase) - controller.owner.keys()), events=changes, regroupings=regroupings)
     report.update(ticks=steps, workers=metrics, final_charge=charge, travel_steps=travel)

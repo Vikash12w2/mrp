@@ -122,7 +122,7 @@ def run_c2(inst, anchors, steps=None, params=None, *, trace=False, relay_hops=2,
                                 locks=locks, arrival_estimates={r: active[r].eta[b.worker] for r, b in targets.items()},
                                 targets={r: asdict(b) for r, b in targets.items()},
                                 tentative={r: [asdict(b) for b in seq] for r, seq in tentative.items()},
-                                charging=charging, reservations=paths, end_positions=dict(positions)))
+                                charging=charging, reservations=paths, end_positions=dict(positions), worker_phases=dict(phase)))
     total = steps * len(stats)
     moving = sum(s['moving'] for s in stats.values())
     charged = sum(s['charging'] for s in stats.values())

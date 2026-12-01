@@ -110,7 +110,7 @@ def run_c1(inst, anchors, steps=None, params=None, *, trace=False, relay_hops=2,
             history.append(dict(tick=tick, received={r:sorted(m) for r,m in inbox.items()},
                                 targets={r:asdict(b) for r,b in targets.items()},
                                 tentative={r: [asdict(b) for b in seq] for r, seq in tentative.items()},
-                                charging=charging, reservations=paths, end_positions=dict(positions)))
+                                charging=charging, reservations=paths, end_positions=dict(positions), worker_phases=dict(phase)))
     groups = {r:sorted(a.members) for r,a in agents.items()}
     total = steps * len(stats)
     moving = sum(w['moving'] for w in stats.values())
