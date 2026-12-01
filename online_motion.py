@@ -62,7 +62,7 @@ def execute_tick(inst, active, radios, positions, states, grids, targets, chargi
             dest, sweep = passing_cell(grids[r], pos, occupied - {pos}, desired)
         second = {dest}
         if r in targets and r not in charging.values():
-            _, second = next_move(grids[r], dest, targets[r].navigation_goal, occupied - {pos, dest})
+            _, second = next_move(grids[r], dest, agent.motion_goal, occupied - {pos, dest})
         intents.append((pos, second))
         future.append((pos, second))
         paths[r] = [sorted(sweep), sorted(second)]

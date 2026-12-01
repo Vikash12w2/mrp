@@ -16,19 +16,26 @@ energy consumption follows loop edges. Waiting uses zero energy.
 Each recharger scores reachable meeting cells by predicted waiting, primitive
 travel steps and earliness using the existing score weights. A recharger bids
 on its own workers and on boundary workers currently inside its B1 planning
-box. A synchronous exchange orders bids by score, recharger ID and worker ID.
+box. An available recharger ranks requests using their remaining affordable
+moves, time to intercept and accumulated depleted wait. With two-stop lookahead,
+it checks both orders of its most urgent pair against the workers' deadlines.
+Contested requests use the rechargers' cost bids. A small top-up can wait when
+the worker has a later reachable meeting and enough energy to get there.
 Each available recharger locks one available worker. The recharger keeps the
 lock through service until a full-charge report, recharger removal or worker
 heartbeat expiry. Fresh telemetry updates the meeting point each tick. Workers
 only publish state and execute movement or charging.
 
-Each recharger locks its first target and builds a tentative sequence from its predicted finish time and cell. The default bundle depth is two. Use --bundle-depth 1 for single-target dispatch. It reserves two swept
+Each recharger locks its first target, predicts its finish time and saves a tentative next worker. The next dispatch revalidates that preference against current reports. The default bundle depth is two. Use `--bundle-depth 1` for single-target dispatch. It reserves two swept
 primitive steps in priority order and replans each tick. Unassigned workers
 can reach bidders directly or via bounded worker relays.
 
 Runtime G2 regrouping runs after a detected failure or rejoin. At service
-arrival, a depleted worker and an idle recharger also trigger a check,
-with one heartbeat timeout between imbalance checks. Endpoints adopt a new
+arrival, an unassigned depleted worker and an idle recharger can also trigger a check.
+For assigned workers, B2 compares one-worker transfers at service boundaries, even
+when both rechargers are busy. A transfer must increase projected reachability or
+save at least two worker-ticks of projected waiting while preserving or reducing
+the worst projected wait. The result records proposal and adoption ticks. Endpoints adopt a new
 assignment once both have been idle or reached a service boundary. An active
 service lock protects its worker through charging.
 

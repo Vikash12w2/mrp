@@ -3,33 +3,44 @@ from collections import Counter, defaultdict
 
 from ..model import cheb
 from ..online_navigation import LocalNavigation, bid_priority
-from ..version_b1.geometry import distances
-from ..version_b2.controller import marginal_bids
+from ..version_b2.controller import marginal_bids, ranked_offers, service_due, steps_remaining, worker_priority
 
 
 class Recharger(LocalNavigation):
-    def __init__(self, rid, params):
+    def __init__(self, rid, params, *, solo=False):
         self.id = rid
         self.params = params
-        self.obstacles = set()
         self.visits = Counter()
         self.lock = None
         self.expected_arrival = None
+        self.unroutable_since = None
         self.eta = {}
         self.last_seen = {}
         self.first_seen = {}
         self.leases = {}
+        self.solo = solo
+        self.next_worker = None
+        self.next_expires = -1
 
     @property
     def hold_position(self):
         return self.lock is not None
 
-    def observe(self, tick, grid, pos, inbox, timeout):
+    def expire_lock(self, tick, timeout, inbox):
         if self.lock:
             w = self.lock.worker
-            missed = tick - self.last_seen[w] - int(w in inbox)
-            if missed >= timeout:
+            last = self.last_seen[w]
+            # A packet on an uninterrupted channel renews even a one-tick
+            # lease. After a gap, an expired owner must enter a new auction.
+            if tick >= last + timeout and not (w in inbox and last == tick - 1):
                 self.lock = None
+
+    def observe(self, tick, grid, pos, inbox, timeout):
+        self.missing = self.request_memory(tick, inbox)
+        queued = inbox.get(self.next_worker)
+        if tick >= self.next_expires or (queued and queued[1].charge == queued[1].capacity):
+            self.next_worker = None
+        self.expire_lock(tick, timeout, inbox)
         for w in inbox:
             if self.last_seen.get(w) != tick - 1:
                 self.first_seen[w] = tick
@@ -38,7 +49,7 @@ class Recharger(LocalNavigation):
             w = self.lock.worker
             if w in inbox and inbox[w][1].charge == inbox[w][1].capacity:
                 self.lock = None
-        travel = distances(grid, [pos])
+        travel = self.local_travel
         bids = {}
         self.eta = {}
         for w, (spec, state) in inbox.items():
@@ -47,25 +58,68 @@ class Recharger(LocalNavigation):
             bid = self.service_bid(grid, pos, spec, state, travel)
             if bid:
                 bids[w] = bid
-                self.eta[w] = tick + (travel[bid.meeting_cell] if bid.meeting_cell is not None else bid.estimated_travel)
+                self.eta[w] = tick + bid.arrival_ticks
+        if self.lock and self.lock.worker in inbox and self.lock.worker not in bids:
+            w = self.lock.worker
+            if self.unroutable_since is None or self.unroutable_since[0] != w:
+                self.unroutable_since = (w, tick)
+            if tick - self.unroutable_since[1] + 1 >= timeout:
+                self.lock = None
+        else:
+            self.unroutable_since = None
         return bids
 
     def eligible(self, w, tick, timeout):
-        # Listen through any unseen lock lease after entering a radio domain.
+        # A single-robot fleet cannot have an unseen peer lease. A temporarily
+        # isolated robot in a multi-robot fleet still observes the guard.
+        if self.solo:
+            return True
         since = self.first_seen[w]
-        return (since == 0 or tick - since >= timeout - 1) and self.leases.get(w, -1) <= tick
+        return (since == 0 or tick - since >= timeout - 1) and self.leases.get(w, (None, -1))[1] <= tick
+
+    def choices(self, tick, grid, pos, inbox, bids, timeout, rate, depth):
+        due = [b for w, b in bids.items()
+               if self.eligible(w, tick, timeout)
+               and service_due(*inbox[w], b, rate)]
+        return ranked_offers(grid, self.params, self.id, pos, inbox, due, rate, depth,
+                             preferred=self.next_worker)
+
+    def safe_to_divert(self, inbox, bids):
+        if not self.lock:
+            return True
+        w = self.lock.worker
+        if w not in bids:
+            return False
+        spec, state = inbox[w]
+        bid = bids[w]
+        return (2 * state.charge >= state.capacity and bid.can_defer
+                and steps_remaining(spec, state) > bid.arrival_ticks + 2)
+
+    def scout(self, tick, grid, pos, worker=None):
+        """Use a past packet to regain contact. A scout carries no service claim."""
+        candidates = [(w, spec, state) for w, (spec, state) in self.missing.items()
+                      if (worker is None or worker == w) and self.leases.get(w, (None, -1))[1] <= tick
+                      and (worker == w or state.charge < state.next_step_cost)]
+        candidates.sort(key=lambda x: (-x[2].depleted_wait, x[0] != self.next_worker,
+                                       cheb(pos, x[2].position), x[0]))
+        for w, spec, state in candidates:
+            waypoint = self.rescue_waypoint(grid, pos, spec, state)
+            if waypoint is not None:
+                return w, waypoint, state.depleted_wait
+        return None
 
 
-def contest(offers, limit):
+def contest(offers, limit, *, ranked=False):
     """Each endpoint proposes its best remaining option and hears its request's winner."""
     winners = {}
     taken = set()
+    ordered = offers if ranked else {r: sorted(choices, key=worker_priority) for r, choices in offers.items()}
     for _ in range(limit):
         packets = defaultdict(list)
-        for r, choices in offers.items():
+        for r, choices in ordered.items():
             if r in winners:
                 continue
-            best = min((bid for bid in choices if bid.worker not in taken), key=bid_priority, default=None)
+            best = next((bid for bid in choices if bid.worker not in taken), None)
             if best:
                 packets[best.worker].append(best)
         if not packets:

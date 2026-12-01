@@ -7,8 +7,8 @@ from ..online_events import RobotEvents
 from ..online_motion import execute_tick
 from ..online_radio import listeners
 from ..params import Params
-from ..version_b2.controller import WorkerBroadcast
-from ..online_navigation import LocalGrid
+from ..version_b2.controller import Bid, record_depleted_wait, WorkerBroadcast
+from ..online_navigation import LocalGrid, StaticMapGuidance
 from .agent import Recharger, bundles, contest
 
 
@@ -25,8 +25,11 @@ def run_c2(inst, anchors, steps=None, params=None, *, trace=False, relay_hops=2,
     if (len(positions) != inst.n_rech or len(set(starts)) != len(starts)
             or any(not inst.free(c) for c in starts)):
         raise ValueError('provide distinct free starting cells for every robot')
-    agents = {r: Recharger(r, params) for r in anchors}
+    static_map = StaticMapGuidance(inst.xmax, inst.ymax, inst.prims, inst.obstacles)
+    solo = len(anchors) == 1
+    agents = {r: Recharger(r, params, solo=solo) for r in anchors}
     phase = {w.id: 0 for w in inst.workers}
+    depleted_wait = dict.fromkeys(phase, 0)
     energy = {w.id: w.fch for w in inst.workers}
     stats = {w: Counter(moving=0, charging=0, waiting=0, energy_received=0) for w in phase}
     travel = Counter(dict.fromkeys(anchors, 0))
@@ -41,12 +44,15 @@ def run_c2(inst, anchors, steps=None, params=None, *, trace=False, relay_hops=2,
         notices.extend(changes)
         for _, action, kind, robot in changes:
             if action == 'timeout' and kind == 'recharger':
-                agents[robot] = Recharger(robot, params)
+                agents[robot] = Recharger(robot, params, solo=solo)
         active = {r: a for r, a in agents.items() if lifecycle.alive('recharger', r)}
+        # Leases also expire while their endpoint is offline.
+        for r in agents.keys() - active.keys():
+            agents[r].expire_lock(tick, timeout, {})
         radios = {r: positions[r] for r in active}
         workers = [w for w in inst.workers if lifecycle.alive('worker', w.id)]
         states = {w.id: WorkerBroadcast(tick, w.id, w.loop[phase[w.id]], phase[w.id],
-                  energy[w.id], w.fch, w.req[phase[w.id]]) for w in workers}
+                  energy[w.id], w.fch, w.req[phase[w.id]], depleted_wait[w.id]) for w in workers}
         cells = {state.position for state in states.values()}
         inbox = {r: {} for r in active}
         recipients = {}
@@ -60,66 +66,113 @@ def run_c2(inst, anchors, steps=None, params=None, *, trace=False, relay_hops=2,
             x, y = positions[r]
             visible = frozenset((i, j) for i in range(x-radius, x+radius+1)
                                 for j in range(y-radius, y+radius+1) if inst.free((i, j)))
-            grids[r] = LocalGrid(inst.xmax, inst.ymax, inst.prims, visible)
+            grids[r] = LocalGrid(inst.xmax, inst.ymax, inst.prims, visible, static_map)
             agent.sense(grids[r], positions[r], occupied_cells)
             offers[r] = agent.observe(tick, grids[r], positions[r], inbox[r], timeout)
 
-        def announce(r, w):
+        def announce(r, w, *, release=False):
             # Passive echo along the request path. Workers store no owner.
             for listener in recipients.get(w, ()):
-                if listener != r:
-                    active[listener].leases[w] = tick + timeout
+                leases = active[listener].leases
+                if release:
+                    if leases.get(w, (None, -1))[0] == r:
+                        del leases[w]
+                elif listener != r:
+                    leases[w] = (r, tick + timeout)
 
-        # A delayed holder may explicitly transfer its lock to an idle bidder
-        # on the same request. The synchronous transfer precedes new auctions.
+        # A delayed, blocked, or overdue holder can transfer directly to a
+        # faster idle bidder listening to the same request.
         for r in sorted(active):
             agent = active[r]
             if not agent.lock:
                 continue
             w = agent.lock.worker
             eta = agent.eta.get(w)
-            if eta is None or eta - agent.expected_arrival < handoff_delay:
+            if w not in inbox[r]:
+                continue
+            state = inbox[r][w][1]
+            if (eta is not None and eta - agent.expected_arrival < handoff_delay
+                    and state.charge >= state.next_step_cost):
                 continue
             alternatives = [(other.eta[w], s) for s in recipients[w]
                             if (other := active[s]).lock is None and w in other.eta
-                            and eta - other.eta[w] >= handoff_delay]
+                            and (eta is None or eta - other.eta[w] >= handoff_delay)]
             if alternatives:
                 new_eta, s = min(alternatives)
+                announce(r, w, release=True)
                 agent.lock = None
                 active[s].lock = offers[s][w]
                 active[s].expected_arrival = new_eta
                 handoffs.append((tick, w, r, s))
 
-        targets = {}
+        targets, scouts, choices = {}, {}, {}
         for r, agent in active.items():
             if agent.lock and agent.lock.worker in inbox[r]:
                 w = agent.lock.worker
                 announce(r, w)
                 if w in offers[r]:
                     targets[r] = offers[r][w]
-        choices = {r: [b for w, b in offers[r].items() if a.eligible(w, tick, timeout)]
-                   for r, a in active.items() if a.lock is None}
-        for r, bid in contest(choices, params.K_round).items():
-            active[r].expected_arrival = active[r].eta[bid.worker]
-            active[r].lock = bid
+        for r, agent in active.items():
+            if agent.lock and agent.lock.worker not in inbox[r]:
+                search = agent.scout(tick, grids[r], radios[r], agent.lock.worker)
+                if search:
+                    scouts[r] = search
+                continue
+            if not agent.safe_to_divert(inbox[r], offers[r]):
+                continue
+            ranked = agent.choices(tick, grids[r], radios[r], inbox[r], offers[r],
+                                   timeout, inst.delta_max, bundle_depth)
+            if agent.lock:
+                ranked = [b for b in ranked if b.worker != agent.lock.worker and b.dispatch_slack <= 0]
+            search = agent.scout(tick, grids[r], radios[r])
+            fresh_wait = max((inbox[r][b.worker][1].depleted_wait for b in ranked), default=-1)
+            if search and (not ranked or search[2] > fresh_wait + timeout):
+                if agent.lock:
+                    announce(r, agent.lock.worker, release=True)
+                    targets.pop(r, None)
+                    agent.lock = None
+                scouts[r] = search
+            else:
+                choices[r] = ranked
+
+        # Safe-to-divert incumbents retain their old job unless they win a
+        # rescue auction. Every service change uses the same request echo.
+        for r, bid in contest(choices, params.K_round, ranked=True).items():
+            agent = active[r]
+            if agent.lock:
+                announce(r, agent.lock.worker, release=True)
+            agent.expected_arrival = agent.eta[bid.worker]
+            agent.lock = bid
             targets[r] = bid
             announce(r, bid.worker)
         candidates = {r: (grids[r], params,
                           {w: entry for w, entry in inbox[r].items()
-                           if w == first.worker or active[r].eligible(w, tick, timeout)})
+                           if w == first.worker or (entry[1].charge < entry[1].capacity
+                                                   and active[r].eligible(w, tick, timeout))})
                       for r, first in targets.items()}
         tentative, exchanged = bundles(targets, candidates, inst.delta_max, bundle_depth,
                                       params.K_round, radios, params.R_c, params.K_swap)
+        for r, seq in tentative.items():
+            if seq:
+                active[r].next_worker = seq[0].worker
+                active[r].next_expires = tick + timeout + 1
         swaps.extend((tick, *swap) for swap in exchanged)
         charging = {b.worker: r for r, b in targets.items() if cheb(radios[r], states[b.worker].position) == 1}
-        paths = execute_tick(inst, active, radios, positions, states, grids, targets, charging,
+        routes = {**targets, **{r: Bid(0, r, w, waypoint) for r, (w, waypoint, _) in scouts.items()}}
+        paths = execute_tick(inst, active, radios, positions, states, grids, routes, charging,
                              phase, energy, stats, travel, params)
         locks = {r: a.lock.worker for r, a in agents.items() if a.lock}
         claims = {r: ([locks[r]] if r in locks else []) + [b.worker for b in tentative.get(r, ())]
                   for r in agents}
+        record_depleted_wait(depleted_wait, states, charging)
         if trace:
             history.append(dict(tick=tick, received={r: sorted(msg) for r, msg in inbox.items()},
                                 locks=locks, arrival_estimates={r: active[r].eta[b.worker] for r, b in targets.items()},
+                                broadcasts=[asdict(state) for state in states.values()],
+                                end_charge=dict(energy),
+                                bids={r: [asdict(b) for b in bids.values()] for r, bids in offers.items()},
+                                auction_candidates={r: [b.worker for b in bids] for r, bids in choices.items()},
+                                reacquiring={r: dict(worker=w, waypoint=waypoint) for r, (w, waypoint, _) in scouts.items()},
                                 targets={r: asdict(b) for r, b in targets.items()},
                                 tentative={r: [asdict(b) for b in seq] for r, seq in tentative.items()},
                                 charging=charging, reservations=paths, end_positions=dict(positions), worker_phases=dict(phase)))
