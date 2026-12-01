@@ -56,19 +56,21 @@ class Agent:
                     if (cell[0] + ox, cell[1] + oy) in self.dist), default=None)
 
     def score(self, w: WorkerSpec, charge=None) -> float:
+        # Meeting time is when the worker is at the intercept cell, not when the
+        # recharger gets there; travel is the recharger's step distance.
         te, L, P = t_empty_of(w, charge), len(w.loop), self.P
-        t_arr = None
+        meet = travel = None
         for k in range(te + 1):
             d = self.reach(w.loop[k % L])
             if d is not None and d <= k:
-                t_arr = d
+                meet, travel = k, d
                 break
-        if t_arr is None:
+        if meet is None:
             d = self.reach(w.loop[te % L])
             if d is None:
                 return INF
-            t_arr = d
-        return P.u1 * max(0, t_arr - te) + P.u2 * t_arr + P.u3 * max(0, te - t_arr)
+            meet, travel = max(d, te), d
+        return P.u1 * max(0, meet - te) + P.u2 * travel + P.u3 * max(0, te - meet)
 
     def util_share(self, w: WorkerSpec) -> float:
         ds = [d for d in (self.reach(c) for c in w.loop) if d is not None]

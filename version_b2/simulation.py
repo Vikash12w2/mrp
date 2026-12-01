@@ -178,8 +178,12 @@ def simulate_online(inst, anchors, steps, controller, trace=False, events=(), re
         idle = active.keys() - controller.locks.keys()
         regroup_unclaimed = (boundaries and idle and tick >= next_imbalance_check and
                              any(charge[w] < live[w].next_step_cost for w in unclaimed))
-        if notices or regroup_unclaimed:
-            trigger = 'event' if notices else 'imbalance'
+        # A regrouping that did not finish leaves workers assigned to a
+        # recharger whose failure was already detected. Retry after the backoff.
+        orphaned = tick >= next_imbalance_check and any(
+            wid in pending and pending[wid] not in known for wid in live)
+        if notices or regroup_unclaimed or orphaned:
+            trigger = 'event' if notices else 'imbalance' if regroup_unclaimed else 'orphaned'
             if progress:
                 progress(f'B2 tick {tick}/{steps} {trigger} regrouping started')
             grouping = group_workers(inst.sub(workers, len(active)), active, controller.params,

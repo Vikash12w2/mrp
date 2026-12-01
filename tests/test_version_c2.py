@@ -125,3 +125,28 @@ def test_c2_revalidates_the_queued_worker_and_protects_a_low_incumbent():
     assert not agent.safe_to_divert(inbox, bids)
     agent.lock = bids[2]
     assert agent.safe_to_divert(inbox, bids)
+
+
+def test_lock_holder_leaves_only_when_rescue_first_is_cheaper():
+    from ..online_navigation import LocalGrid, StaticMapGuidance
+    from ..version_b1.demo import demo
+    from ..version_b2.controller import Bid, WorkerBroadcast
+    from ..version_c2.agent import Recharger
+    inst, _ = demo()
+    guide = StaticMapGuidance(inst.xmax, inst.ymax, inst.prims, inst.obstacles)
+    grid = LocalGrid(inst.xmax, inst.ymax, inst.prims, frozenset(), guide)
+    own_spec, lost_spec = inst.workers   # loops around (1, 1) and (5, 1)
+
+    def leaves(pos, lost_waited, lost_weight=2.0):
+        agent = Recharger(1, Params(scout_lost_weight=lost_weight))
+        agent.lock = Bid(0, 1, own_spec.id, (1, 0))
+        own = WorkerBroadcast(0, own_spec.id, own_spec.loop[0], 0, 4, own_spec.fch, 1)
+        lost = WorkerBroadcast(0, lost_spec.id, lost_spec.loop[0], 0, 0, lost_spec.fch, 1,
+                               depleted_wait=lost_waited)
+        agent.missing = {lost_spec.id: (lost_spec, lost)}
+        return agent.worth_leaving(grid, pos, {own_spec.id: (own_spec, own)}, (lost_spec.id, None, lost_waited), 2)
+
+    assert leaves((3, 0), lost_waited=0)        # closer to the stranded worker: rescue it first
+    assert not leaves((0, 0), lost_waited=0)    # beside its own worker, rescue can wait
+    assert not leaves((0, 0), lost_waited=4)    # close call at the default weight: stay
+    assert leaves((0, 0), lost_waited=4, lost_weight=4.0)   # a heavier stranded-wait weight tips it

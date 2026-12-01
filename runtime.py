@@ -7,11 +7,12 @@ from .params import default_Rs
 from .twoshot import wrap
 
 
-def verify(plans: dict, cap: int = 3000) -> list:
+def verify(plans: dict) -> list:
     live = [g for g in plans.values() if g and g.live]
     parked = [g for g in plans.values() if g and not g.live]
     periods = [g.res.M - 1 for g in live]
-    H = min(lcm(*periods), cap) if periods else 1
+    # Check the full joint hypercycle: a truncated horizon can miss conflicts.
+    H = lcm(*periods) if periods else 1
     out = []
     for t in range(1, H + 1):
         rob = []

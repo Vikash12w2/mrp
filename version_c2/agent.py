@@ -3,7 +3,8 @@ from collections import Counter, defaultdict
 
 from ..model import cheb
 from ..online_navigation import LocalNavigation, bid_priority
-from ..version_b2.controller import marginal_bids, ranked_offers, service_due, steps_remaining, worker_priority
+from ..version_b2.controller import (forecast, make_bid, marginal_bids, ranked_offers, service_due,
+                                     steps_remaining, worker_priority)
 
 
 class Recharger(LocalNavigation):
@@ -94,6 +95,34 @@ class Recharger(LocalNavigation):
         bid = bids[w]
         return (2 * state.charge >= state.capacity and bid.can_defer
                 and steps_remaining(spec, state) > bid.arrival_ticks + 2)
+
+    def _order_cost(self, guide, pos, first, second, weights, rate):
+        """Weighted cost of serving `first` then `second`, estimated on the static map."""
+        (spec1, state1), (spec2, state2) = first, second
+        bid1 = make_bid(guide, self.params, self.id, spec1, state1, guide.distance_field(pos))
+        if bid1 is None:
+            return None
+        refill = -(-(state1.capacity - forecast(spec1, state1, bid1.arrival_ticks).charge) // rate)
+        finish = bid1.arrival_ticks + refill
+        bid2 = make_bid(guide, self.params, self.id, spec2, forecast(spec2, state2, finish),
+                        guide.distance_field(bid1.meeting_cell))
+        if bid2 is None:
+            return None
+        wait1 = state1.depleted_wait + max(0, bid1.arrival_ticks - steps_remaining(spec1, state1))
+        wait2 = state2.depleted_wait + max(0, finish + bid2.arrival_ticks - steps_remaining(spec2, state2))
+        travel = bid1.arrival_ticks + bid2.arrival_ticks
+        return (self.params.scout_max_wait_weight * max(wait1, wait2)
+                + weights[0] * wait1 + weights[1] * wait2 + self.params.u2 * travel)
+
+    def worth_leaving(self, grid, pos, inbox, search, rate):
+        """Leave the locked worker for an out-of-contact stranded one only if that order is cheaper."""
+        if grid.static_map is None:
+            return False
+        own, lost = inbox[self.lock.worker], self.missing[search[0]]
+        lam = self.params.scout_lost_weight
+        stay = self._order_cost(grid.static_map, pos, own, lost, (1.0, lam), rate)
+        go = self._order_cost(grid.static_map, pos, lost, own, (lam, 1.0), rate)
+        return go is not None and (stay is None or go < stay)
 
     def scout(self, tick, grid, pos, worker=None):
         """Use a past packet to regain contact. A scout carries no service claim."""

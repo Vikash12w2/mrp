@@ -2,6 +2,9 @@
 
 A join resumes the configured robot at its stopped cell. A failure at tick zero
 also supports initially absent robots. Stopped robots remain physical obstacles.
+A join is announced only after the outage was detected by heartbeat timeout:
+a robot that returns before then was never considered missing, so nothing
+needs to be undone.
 """
 from collections import defaultdict
 
@@ -10,6 +13,7 @@ class RobotEvents:
     def __init__(self, events, workers, rechargers, timeout):
         self.schedule = defaultdict(list)
         self.down = {}
+        self.detected = set()
         self.timeout = timeout
         if timeout < 1:
             raise ValueError('heartbeat timeout must be positive')
@@ -27,9 +31,12 @@ class RobotEvents:
                 self.down[key] = tick
             elif action == 'join' and key in self.down:
                 del self.down[key]
-                changes.append((tick, action, kind, robot))
+                if key in self.detected:
+                    self.detected.discard(key)
+                    changes.append((tick, action, kind, robot))
         for (kind, robot), since in self.down.items():
             if tick == since + self.timeout - 1:
+                self.detected.add((kind, robot))
                 changes.append((tick, 'timeout', kind, robot))
         return changes
 

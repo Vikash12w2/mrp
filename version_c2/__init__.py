@@ -126,7 +126,10 @@ def run_c2(inst, anchors, steps=None, params=None, *, trace=False, relay_hops=2,
                 ranked = [b for b in ranked if b.worker != agent.lock.worker and b.dispatch_slack <= 0]
             search = agent.scout(tick, grids[r], radios[r])
             fresh_wait = max((inbox[r][b.worker][1].depleted_wait for b in ranked), default=-1)
-            if search and (not ranked or search[2] > fresh_wait + timeout):
+            # A lock holder leaves only when rescuing first is the cheaper weighted order.
+            if (search and (not agent.lock or agent.worth_leaving(grids[r], radios[r], inbox[r], search,
+                                                                   inst.delta_max))
+                    and (not ranked or search[2] > fresh_wait + timeout)):
                 if agent.lock:
                     announce(r, agent.lock.worker, release=True)
                     targets.pop(r, None)

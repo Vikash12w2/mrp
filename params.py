@@ -35,6 +35,11 @@ class Params:
     collisions: bool = True       # repo's collision constraints (ON; the repo ships them commented out)
     exclusive_recharge: bool = False
     phase2_optimize_cost: bool = False  # optional minimization of recharger primitive cost Y
+    # C2: a recharger holding a lock leaves to rescue an out-of-contact stranded
+    # worker only if that service order has the lower weighted cost:
+    #   alpha*max(wait) + wait_own + lost_weight*wait_lost + u2*travel
+    scout_lost_weight: float = 2.0      # weight of the stranded worker's wait relative to the own worker's
+    scout_max_wait_weight: float = 1.0  # alpha: extra penalty on the longest single wait
 
     @property
     def R_c(self) -> int:

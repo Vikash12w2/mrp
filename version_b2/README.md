@@ -30,7 +30,10 @@ Each recharger locks its first target, predicts its finish time and saves a tent
 primitive steps in priority order and replans each tick. Unassigned workers
 can reach bidders directly or via bounded worker relays.
 
-Runtime G2 regrouping runs after a detected failure or rejoin. At service
+Runtime G2 regrouping runs after a detected failure or rejoin. A rejoin before
+the heartbeat timeout is not announced, since nobody noticed the outage. If a
+regrouping solve does not finish, workers still assigned to a failed recharger
+trigger a retry after a backoff (20 ticks after an UNKNOWN result). At service
 arrival, an unassigned depleted worker and an idle recharger can also trigger a check.
 For assigned workers, B2 compares one-worker transfers at service boundaries, even
 when both rechargers are busy. A transfer must increase projected reachability or
